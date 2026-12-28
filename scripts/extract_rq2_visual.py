@@ -187,7 +187,7 @@ def build_requests_for_video(
     df = pd.read_csv(ann_path, usecols=["frame", "track", "x1", "y1", "x2", "y2"], low_memory=False)
     df["frame"] = df["frame"].astype(np.int64)
     df["track"] = df["track"].astype(np.int64)
-    bad = np.zeros(len(df), dtype=bool)
+    bad = df["frame"].to_numpy() < 0
     for a, b in bad_ranges:
         bad |= (df["frame"].to_numpy() >= a) & (df["frame"].to_numpy() <= b)
     if video_frames is not None:
@@ -247,21 +247,29 @@ def iter_selected_frames(video_path: Path, frames_sorted: list[int], width: int,
         "-map", "[out]", "-fps_mode", "passthrough",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1",
     ]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=width * height * 3)
+    errors = tempfile.TemporaryFile()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors, bufsize=width * height * 3)
     nbytes = width * height * 3
     try:
         for f in frames_sorted:
             buf = proc.stdout.read(nbytes)
             if len(buf) < nbytes:
-                err = proc.stderr.read().decode("utf-8", errors="replace")
+                errors.seek(0)
+                err = errors.read(500).decode("utf-8", errors="replace")
                 raise RuntimeError(f"ffmpeg ended early at frame {f}: {err[:500]}")
             frame = np.frombuffer(buf, dtype=np.uint8).reshape(height, width, 3)
             yield f, frame
-        err = proc.stderr.read().decode("utf-8", errors="replace")
+        proc.stdout.close()
         rc = proc.wait()
+        errors.seek(0)
+        err = errors.read(500).decode("utf-8", errors="replace")
         if rc != 0:
             raise RuntimeError(f"ffmpeg failed rc={rc}: {err[:500]}")
     finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        errors.close()
         Path(filter_path).unlink(missing_ok=True)
 
 
@@ -304,8 +312,9 @@ def extract_one_video(
     E5 = np.zeros((len(anchors_stem), n_off, 512), dtype=np.float16)
     E6 = np.zeros((len(anchors_stem), n_off - 1, 512), dtype=np.float16)
     row_to_local = {int(r): i for i, r in enumerate(local_rows)}
-    gray_cache = np.zeros((len(anchors_stem), n_off, 112, 112), dtype=np.uint8)
+    gray_cache = None if rq2.get("e5_only", False) else np.zeros((len(anchors_stem), n_off, 112, 112), dtype=np.uint8)
 
+    e5_only = rq2.get("e5_only", False)
     tight_scale = float(rq2["crops"]["tight_scale"])
     expanded_scale = float(rq2["crops"]["expanded_scale"])
     out_size = int(rq2["crops"]["output_size"])
@@ -339,9 +348,9 @@ def extract_one_video(
             x1, y1, x2, y2 = req["x1"], req["y1"], req["x2"], req["y2"]
             cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
             bw, bh = (x2 - x1) * width, (y2 - y1) * height
-            # tight crop
-            tw, th = max(bw * tight_scale, 2.0), max(bh * tight_scale, 2.0)
-            tight = warp_crop(frame, (cx * width) - tw / 2, (cy * height) - th / 2, (cx * width) + tw / 2, (cy * height) + th / 2, out_size)
+            if not e5_only:
+                tw, th = max(bw * tight_scale, 2.0), max(bh * tight_scale, 2.0)
+                tight = warp_crop(frame, (cx * width) - tw / 2, (cy * height) - th / 2, (cx * width) + tw / 2, (cy * height) + th / 2, out_size)
             # expanded crop
             ew, eh = max(bw * expanded_scale, 4.0), max(bh * expanded_scale, 4.0)
             el = cx * width - ew / 2
@@ -349,6 +358,12 @@ def extract_one_video(
             er = cx * width + ew / 2
             eb = cy * height + eh / 2
             expanded = warp_crop(frame, el, et, er, eb, out_size)
+            q_e5.append(expanded)
+            meta_e5.append((loc, oi))
+            if e5_only:
+                if len(q_e5) >= batch_size:
+                    flush()
+                continue
             if context_mask:
                 mx0 = int(np.clip(((x1 * width) - el) / max(er - el, 1e-6) * out_size, 0, out_size))
                 mx1 = int(np.clip(np.ceil(((x2 * width) - el) / max(er - el, 1e-6) * out_size), 0, out_size))
@@ -360,10 +375,8 @@ def extract_one_video(
                 masked = expanded
             q_e3.append(masked)
             q_e4.append(tight)
-            q_e5.append(expanded)
             meta_e3.append((loc, oi))
             meta_e4.append((loc, oi))
-            meta_e5.append((loc, oi))
             # gray expanded crop for flow (from expanded image)
             gray_cache[loc, oi] = cv2.cvtColor(cv2.resize(expanded, (112, 112), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2GRAY)
             if len(q_e5) >= batch_size:
@@ -371,6 +384,14 @@ def extract_one_video(
         if processed_frames % 500 == 0:
             print(f"  {stem}: frame {processed_frames}/{len(frames_sorted)} elapsed {time.time()-t0:.0f}s", flush=True)
     flush()
+    if e5_only:
+        if not np.isfinite(E5).all() or not E5.any(axis=2).all():
+            raise ValueError(f"Invalid E5 embeddings for {stem}")
+        tmp = out_path.with_suffix(".tmp.npz")
+        np.savez(tmp, anchor_row=local_rows, E5=E5)
+        tmp.replace(out_path)
+        print(f"done {stem}: anchors={len(E5)}", flush=True)
+        return
     # optical flow features per anchor
     flow_imgs, flow_meta = [], []
     for loc in range(len(anchors_stem)):

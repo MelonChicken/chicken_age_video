@@ -73,7 +73,7 @@ def main() -> None:
         df["frame"] = df["frame"].astype(np.int64)
         df["track"] = df["track"].astype(np.int64)
         df["actions_ground"] = df["actions_ground"].fillna("").astype(str).str.strip()
-        bad = np.zeros(len(df), dtype=bool)
+        bad = df["frame"].to_numpy() < 0
         for a, b in bad_by_stem.get(stem, []):
             bad |= (df["frame"].to_numpy() >= a) & (df["frame"].to_numpy() <= b)
         # Annotation rows can reference frame indices that do not exist in the

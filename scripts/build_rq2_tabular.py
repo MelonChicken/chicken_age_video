@@ -94,7 +94,7 @@ def main() -> None:
         )
         df["frame"] = df["frame"].astype(np.int64)
         df["track"] = df["track"].astype(np.int64)
-        bad = np.zeros(len(df), dtype=bool)
+        bad = df["frame"].to_numpy() < 0
         for a, b in bad_by_stem.get(stem, []):
             bad |= (df["frame"].to_numpy() >= a) & (df["frame"].to_numpy() <= b)
         video_frames = probe_video_frames(args.data_root / "videos" / f"{stem}.mp4")

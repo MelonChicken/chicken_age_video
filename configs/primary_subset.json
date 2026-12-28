@@ -1,0 +1,72 @@
+{
+  "dataset": "Big Broiler v1",
+  "created": "2026-12-28",
+  "revision": "v2",
+  "purpose": "Age-dependent value of visual cues for broiler behaviour recognition (RQ2 primary subset); facility proximity/ROI removed in v2",
+  "selection_criteria": {
+    "setup_id": 1,
+    "ages": [10, 17, 24],
+    "width": 1920,
+    "height": 1080,
+    "fps": 25,
+    "way_of_tracking": 0,
+    "exclude_video_id_ranges": [[92, 101]]
+  },
+  "expected": {
+    "videos": 12,
+    "videos_per_age": 4,
+    "tracks_total": 2167,
+    "annotation_rows_total": 2903520
+  },
+  "stems_by_age": {
+    "10": [
+      "029_1_10_1920_299_0_01",
+      "031_1_10_1920_255_0_01",
+      "035_1_10_1920_203_0_01",
+      "037_1_10_1920_157_0_01"
+    ],
+    "17": [
+      "028_1_17_1920_093_0_01",
+      "030_1_17_1920_195_0_01",
+      "039_1_17_1920_176_0_01",
+      "047_1_17_1920_128_0_01"
+    ],
+    "24": [
+      "032_1_24_1920_162_0_05",
+      "033_1_24_1920_149_0_05",
+      "036_1_24_1920_209_0_05",
+      "038_1_24_1920_141_0_05"
+    ]
+  },
+  "excluded_by_design": {
+    "setup_1_ages_26_29": "capture width changes to 2688 (height 1520); cannot separate age from resolution/camera change",
+    "setup_2": "no age 10; only one age-17 and one age-24 clip (holdout 094); small pens and angled cameras differ from setup 1",
+    "setup_3": "all clips are age 32 only",
+    "holdout_092_101": "three-annotator IAA holdout; reserve for label reliability and final external check",
+    "unlabelled_release": "no behaviour annotations"
+  },
+  "label_map": {
+    "core_classes": ["Eat", "Drink", "Inactive", "Locomotion", "Explor_Forag", "Preening"],
+    "other_class": "Other",
+    "ignore_labels": ["", "Out_Of_Sight", "Video_Problem"],
+    "eat_action": "Eat",
+    "drink_action": "Drink"
+  },
+  "removed_in_v2": {
+    "facility_roi": "not annotated; Big Broiler release has no ROI and manual ROI was dropped",
+    "facility_proximity": "RQ1 near-feeder/near-drinker conditional probability removed; behaviour-derived facility location is circular"
+  },
+  "rq2_sampling": {
+    "anchor_stride_valid_rows_per_track": 125,
+    "anchor_stride_sec_at_25fps": 5,
+    "window_offsets_frames": [-10, -5, 0, 5, 10],
+    "expected_anchor_total": 20519,
+    "expected_anchor_by_age": {"10": 4041, "17": 6449, "24": 10029}
+  },
+  "notes": [
+    "Primary 12 clips are not in the IAA holdout (video_id 028-039, 047) and have one annotator.",
+    "postures_ground is non-empty only for Locomotion in these 12 clips; do not use posture labels.",
+    "Canonical preprocessing TAS_*_v1.json split is track-ID random; do not use it for growth/generalization claims.",
+    "Gate 1 v2 passed on 2026-12-28 using behaviour prevalence, temporal structure, and spatial concentration (see analysis/gate1_report.md)."
+  ]
+}

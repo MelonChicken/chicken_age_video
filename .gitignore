@@ -1,0 +1,15 @@
+*
+!/.gitignore
+!/README.md
+!/requirements.txt
+!/configs/
+!/configs/*.json
+!/scripts/
+!/scripts/*.py
+!/docs/
+!/docs/*.md
+!/rois/
+!/rois/README.md
+!/analysis/
+!/analysis/*.md
+!/analysis/video_quality_bad_ranges.csv

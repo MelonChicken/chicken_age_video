@@ -1,0 +1,84 @@
+{
+  "protocol": "rq2_v2",
+  "created": "2026-12-28",
+  "primary_subset_config": "configs/primary_subset.json",
+  "folds_config": "configs/video_disjoint_folds.json",
+  "quality_mask": "analysis/video_quality_bad_ranges.csv",
+  "anchor": {
+    "valid_row_stride_per_track": 125,
+    "stride_sec": 5,
+    "window_offsets_frames": [-10, -5, 0, 5, 10],
+    "window_fps": 5,
+    "window_sec": 1.0,
+    "nearest_clean_row_max_gap_frames": 15,
+    "expected_anchor_total": 20515,
+    "expected_anchor_by_age": {"10": 4040, "17": 6446, "24": 10029}
+  },
+  "labels": {
+    "core_classes": ["Eat", "Drink", "Inactive", "Locomotion", "Explor_Forag", "Preening"],
+    "other_class": "Other",
+    "ignore_labels": ["", "Out_Of_Sight", "Video_Problem"]
+  },
+  "crops": {
+    "tight_scale": 1.2,
+    "expanded_scale": 3.0,
+    "output_size": 224,
+    "context_mask_focal": true,
+    "edge_mode": "replicate_via_warpAffine"
+  },
+  "encoder": {
+    "backbone": "resnet18",
+    "weights": "IMAGENET1K_V1",
+    "frozen": true,
+    "feature_dim": 512,
+    "pool": "mean_over_window_frames"
+  },
+  "flow": {
+    "method": "farneback",
+    "input_size": 112,
+    "pyramid_levels": 3,
+    "pyr_scale": 0.5,
+    "winsize": 15,
+    "iterations": 3,
+    "poly_n": 5,
+    "poly_sigma": 1.2,
+    "render_scale_px": 5.0,
+    "channels": ["magnitude", "u", "v"]
+  },
+  "visual_probe": {
+    "pca_components": 128,
+    "pca_fit_scope": "training_fold_frames_only",
+    "pca_svd_solver": "randomized",
+    "pca_random_state": 20261228,
+    "mean_pooled_cues": ["E3", "E4", "E5", "E6"],
+    "sequence_cues": ["E7", "E8"],
+    "E7_definition": "concat 5 ordered PCA128 frames of E5 (640 dims)",
+    "E8_definition": "same as E7 but random frame permutation per anchor in train and test (640 dims)"
+  },
+  "tabular_cues": {
+    "E1_dim": 18,
+    "E1_layout": "5x(cx/W,cy/H) + 4x(dcx,dcy)",
+    "E2_dim": 28,
+    "E2_layout": "5x(w/W,h/H,w/h,area_frac) + 4x(dw,dh)"
+  },
+  "probe": {
+    "type": "logistic_regression",
+    "class_weight": "balanced",
+    "max_iter": 1500,
+    "C": 1.0,
+    "standardize": true
+  },
+  "metrics_primary": [
+    "macro_f1_6class",
+    "balanced_accuracy_6class",
+    "accuracy_7class",
+    "eat_auprc",
+    "drink_auprc"
+  ],
+  "folds": ["within_age_lovo", "cross_age"],
+  "gate2": {
+    "min_cue_gain_diff_pp": 5.0,
+    "min_consistent_folds": 3,
+    "require_order_or_context_gain_in_at_least_one_age": true
+  }
+}

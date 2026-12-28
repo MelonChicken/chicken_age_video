@@ -47,12 +47,12 @@ python scripts/video_quality_scan.py --data-root "$DATA_ROOT" --out-dir analysis
 mkdir -p ./data
 unzip -n ./data/big-broiler_v1.zip -d ./data
 python scripts/eval_resnet_gru.py --all --data-root ./data --check-only
-python -u scripts/eval_resnet_gru.py --all --data-root ./data --workers 1 --batch-size 64
+python -u scripts/eval_resnet_gru.py --all --data-root ./data --workers 1 --batch-size 32
 ```
 
 - `--check-only`로 manifest의 ID 000~101, 25 fps, 영상과 주석 파일의 존재 및 크기, FFmpeg 도구를 점검한다. 영상 디코딩이나 학습은 수행하지 않는다.
 - 본 실행은 영상 품질 검사, 유효 주석 125행 간격의 anchor 생성, ResNet-18 특징 추출, PCA, GRU 학습과 평가를 순서대로 실행한다. 별도의 subset 생성이나 combine 명령이 필요 없다.
-- `--workers`는 전처리 프로세스 수다. GPU 하나에서는 1로 시작한다. `--batch-size`는 특징 추출에만 적용한다. 메모리가 부족하면 32로 낮춘다.
+- `--workers`는 전처리 프로세스 수다. GPU 하나에서는 1로 시작한다. `--batch-size`는 ResNet 특징 추출과 GRU 학습·평가에 적용한다. 기본값은 32이며 GPU 메모리가 부족하면 16으로 낮춘다. 배치 크기가 바뀌면 학습 결과도 달라질 수 있다.
 - 동일 명령으로 재시작하면 완료된 영상의 특징 캐시를 재사용한다. GRU는 처음부터 학습한다. 입력 또는 전처리를 변경했다면 `--rebuild`로 전체 모드의 캐시를 갱신한다.
 - 전체 모드의 자체 영상 단위 분할은 학습 87개(000~048, 054~091), 검증 5개(049~053), 테스트 10개(092~101)다. [데이터 설명](https://decide.ugent.be/datasets/big-broiler/)의 수동 추적 CV 및 holdout 구분을 참고했다. 공식 TAS의 track 단위 분할과 다르다. 검증과 테스트는 Setup 2로 한정되며 일령별 LOVO 결과와 직접 비교할 수 없다.
 - 각 anchor에서 3배 확장한 RGB 5프레임을 사용한다. 동결 ResNet-18, 학습 데이터로만 맞춘 PCA 128차원 및 표준화, GRU 64차원, 행동 7개 분류를 적용한다. 시간 순서 유지와 섞기를 동일한 세 가지 초기값으로 각각 10 epoch 학습한다. 테스트 점수로 모델을 선택하지 않는다.

@@ -19,28 +19,33 @@ DATA = ROOT / "analysis"
 OUT = DATA / "resnet_gru"
 
 
-def fit_predict(x, y, test, seed):
+def fit_predict(x, y, test, seed, batch_size=None):
     # Identical initial weights and minibatch permutations within each pair.
     torch.manual_seed(seed)
     rnn = nn.GRU(128, 64, batch_first=True).to(DEVICE)
     head = nn.Linear(64, 7).to(DEVICE)
     opt = torch.optim.AdamW([*rnn.parameters(), *head.parameters()], lr=0.001)
-    target = torch.tensor(y, dtype=torch.long, device=DEVICE)
-    counts = torch.bincount(target, minlength=7)
+    # Full runs stream mini-batches. Preserve the original 12-video protocol.
+    storage = "cpu" if batch_size is not None else DEVICE
+    target = torch.tensor(y, dtype=torch.long, device=storage)
+    counts = torch.bincount(target, minlength=7).to(DEVICE)
     loss = nn.CrossEntropyLoss(weight=counts.clamp_min(1).float().reciprocal())
-    x = torch.as_tensor(x, device=DEVICE)
+    x = torch.as_tensor(x, device=storage)
     for _ in range(10):
-        for idx in torch.randperm(len(y), device=DEVICE).split(512):
+        for idx in torch.randperm(len(y), device=storage).split(batch_size or 512):
             opt.zero_grad(set_to_none=True)
-            logits = head(rnn(x[idx])[1][-1])
-            loss(logits, target[idx]).backward()
+            logits = head(rnn(x[idx].to(DEVICE))[1][-1])
+            loss(logits, target[idx].to(DEVICE)).backward()
             opt.step()
     with torch.no_grad():
-        hidden = rnn(torch.as_tensor(test, device=DEVICE))[1][-1]
-        return head(hidden).softmax(1).cpu().numpy()
+        outputs = []
+        for batch in torch.as_tensor(test).split(batch_size or len(test)):
+            hidden = rnn(batch.to(DEVICE))[1][-1]
+            outputs.append(head(hidden).softmax(1).cpu())
+        return torch.cat(outputs).numpy()
 
 
-def evaluate_all(anchors, x, out):
+def evaluate_all(anchors, x, out, batch_size=32):
     """Fit the fixed 10-epoch model on train only and score both held-out sets."""
     train = anchors.split.eq("train").to_numpy()
     held = anchors.loc[~train, ["anchor_id", "stem", "age", "split", "label_code"]]
@@ -59,7 +64,7 @@ def evaluate_all(anchors, x, out):
             a = shuffled_concat(a, rng).reshape(a.shape)
             b = shuffled_concat(b, rng).reshape(b.shape)
         for seed in range(BASE, BASE + 3):
-            prob = fit_predict(a, y[train], b, seed)
+            prob = fit_predict(a, y[train], b, seed, batch_size)
             pred = prob.argmax(1)
             predictions.append(held.assign(cue=cue, seed=seed, y_pred=pred,
                                **{f"prob_{i}": prob[:, i] for i in range(7)}))
@@ -82,7 +87,7 @@ def main():
     parser.add_argument("--data-root", type=Path, default=Path("./data"))
     parser.add_argument("--check-only", action="store_true", help="Check full dataset without training")
     parser.add_argument("--workers", type=int, default=1, help="Preprocessing processes per GPU")
-    parser.add_argument("--batch-size", type=int, default=64, help="ResNet extraction batch size")
+    parser.add_argument("--batch-size", type=int, default=32, help="Full run: ResNet and GRU batch size (default 32)")
     parser.add_argument("--rebuild", action="store_true", help="Rebuild all102 preprocessing caches")
     args = parser.parse_args()
     if min(args.batch_size, args.workers) < 1:
@@ -91,7 +96,7 @@ def main():
     if args.all:
         data = prepare(args)
         if data is not None:
-            evaluate_all(*data, ALL)
+            evaluate_all(*data, ALL, args.batch_size)
         return
     if args.check_only or args.rebuild:
         parser.error("--check-only and --rebuild require --all")

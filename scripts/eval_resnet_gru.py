@@ -1,8 +1,10 @@
 """Frozen RQ2 E5 features, paired ordered/shuffled GRUs. Run after combine_rq2_visual."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 from full_dataset import ALL, prepare
+from gru_training import predict, train_selected
 
 import numpy as np
 import pandas as pd
@@ -45,8 +47,12 @@ def fit_predict(x, y, test, seed, batch_size=None):
         return torch.cat(outputs).numpy()
 
 
-def evaluate_all(anchors, x, out, batch_size=32):
-    """Fit the fixed 10-epoch model on train only and score both held-out sets."""
+def evaluate_all(anchors, x, out, batch_size=32, *, epochs=50, patience=7,
+                 resume=False, fixed_10=False):
+    """Use validation for selection. Fixed runs retain the original final-epoch baseline."""
+    out.mkdir(parents=True, exist_ok=True)
+    if set(anchors.split) != {"train", "validation", "test"}:
+        raise ValueError("Need train, validation and test videos")
     train = anchors.split.eq("train").to_numpy()
     held = anchors.loc[~train, ["anchor_id", "stem", "age", "split", "label_code"]]
     y = anchors.label_code.to_numpy(dtype=int)
@@ -57,6 +63,21 @@ def evaluate_all(anchors, x, out, batch_size=32):
     a, b = transform_frames(pca, x[train]), transform_frames(pca, x[~train])
     mu, sd = a.mean((0, 1)), a.std((0, 1)).clip(min=1e-6)
     a, b = (a - mu) / sd, (b - mu) / sd
+    valid = held.split.eq("validation").to_numpy()
+    if not fixed_10:
+        fingerprint = hashlib.sha256()
+        fingerprint.update(pd.util.hash_pandas_object(anchors[["stem", "anchor_id", "split"]]).values)
+        fingerprint.update(y[train | anchors.split.eq("validation").to_numpy()])
+        fingerprint.update(np.ascontiguousarray(a))
+        fingerprint.update(np.ascontiguousarray(b[valid]))
+        signature = fingerprint.hexdigest()
+        transform = out / "preprocessing.npz"
+        if resume and transform.exists():
+            with np.load(transform) as old:
+                if old["signature"].item() != signature:
+                    raise ValueError("Training inputs changed. Start a fresh run without --resume.")
+        np.savez(transform, signature=signature, components=pca.components_, pca_mean=pca.mean_,
+                 mean=mu, std=sd)
     metrics, predictions = [], []
     for cue in ("ordered", "shuffled"):
         if cue == "shuffled":
@@ -64,14 +85,24 @@ def evaluate_all(anchors, x, out, batch_size=32):
             a = shuffled_concat(a, rng).reshape(a.shape)
             b = shuffled_concat(b, rng).reshape(b.shape)
         for seed in range(BASE, BASE + 3):
-            prob = fit_predict(a, y[train], b, seed, batch_size)
+            if fixed_10:
+                prob = fit_predict(a, y[train], b, seed, batch_size)
+                selected = trained = 10
+            else:
+                config = dict(seed=seed, cue=cue, epochs=epochs, patience=patience,
+                              batch_size=batch_size, signature=signature)
+                folder = out / f"{cue}_{seed}"
+                model, selected, trained = train_selected(
+                    a, y[train], b[valid], y[~train][valid], folder, config, DEVICE, resume)
+                prob = predict(model, b, batch_size).softmax(1).numpy()
             pred = prob.argmax(1)
             predictions.append(held.assign(cue=cue, seed=seed, y_pred=pred,
                                **{f"prob_{i}": prob[:, i] for i in range(7)}))
             for split in ("validation", "test"):
                 mask = held.split.eq(split).to_numpy()
                 scores = compute_metrics(y[~train][mask], pred[mask], prob[mask], list(range(7)))
-                metrics.append(dict(split=split, seed=seed, cue=cue, **scores))
+                metrics.append(dict(split=split, seed=seed, cue=cue, selected_epoch=selected,
+                                    epochs_trained=trained, **scores))
             print("Completed", cue, seed, flush=True)
     df = pd.DataFrame(metrics)
     df.to_csv(out / "metrics.csv", index=False)
@@ -89,14 +120,31 @@ def main():
     parser.add_argument("--workers", type=int, default=1, help="Preprocessing processes per GPU")
     parser.add_argument("--batch-size", type=int, default=32, help="Full run: ResNet and GRU batch size (default 32)")
     parser.add_argument("--rebuild", action="store_true", help="Rebuild all102 preprocessing caches")
+    parser.add_argument("--epochs", type=int, default=50, help="Maximum epochs for --all")
+    parser.add_argument("--patience", type=int, default=7, help="Non-improving validation epochs")
+    parser.add_argument("--resume", action="store_true", help="Resume per-seed last.pt checkpoints")
+    parser.add_argument("--fixed-10", action="store_true", help="Original 10-epoch baseline")
+    parser.add_argument("--require-cuda", action="store_true", help="Fail before preprocessing if CUDA is unavailable")
     args = parser.parse_args()
+    if args.require_cuda and DEVICE != "cuda":
+        parser.error("CUDA unavailable. Check PyTorch and the NVIDIA driver.")
+    if (args.fixed_10 or args.resume or args.epochs != 50 or args.patience != 7) and not args.all:
+        parser.error("Training options require --all")
+    if args.fixed_10 and (args.resume or args.epochs != 50 or args.patience != 7):
+        parser.error("--fixed-10 does not support --resume or custom epochs/patience")
+    if args.resume and args.rebuild:
+        parser.error("Use --resume without --rebuild")
+    if min(args.epochs, args.patience) < 1:
+        parser.error("epochs and patience must be positive")
     if min(args.batch_size, args.workers) < 1:
         parser.error("workers and batch-size must be positive")
     torch.set_num_threads(2)
     if args.all:
         data = prepare(args)
         if data is not None:
-            evaluate_all(*data, ALL, args.batch_size)
+            out = ALL / ("fixed10" if args.fixed_10 else "early_stop")
+            evaluate_all(*data, out, args.batch_size, epochs=args.epochs,
+                         patience=args.patience, resume=args.resume, fixed_10=args.fixed_10)
         return
     if args.check_only or args.rebuild:
         parser.error("--check-only and --rebuild require --all")

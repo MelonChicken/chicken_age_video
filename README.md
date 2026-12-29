@@ -47,16 +47,21 @@ python scripts/video_quality_scan.py --data-root "$DATA_ROOT" --out-dir analysis
 mkdir -p ./data
 unzip -n ./data/big-broiler_v1.zip -d ./data
 python scripts/eval_resnet_gru.py --all --data-root ./data --check-only
-python -u scripts/eval_resnet_gru.py --all --data-root ./data --workers 1 --batch-size 32
+CUDA_VISIBLE_DEVICES=0 uv run --no-sync python -u scripts/eval_resnet_gru.py --all --data-root ./data --workers 1 --batch-size 16 --require-cuda --epochs 50 --patience 7 --resume
 ```
 
 - `--check-only`로 manifest의 ID 000~101, 25 fps, 영상과 주석 파일의 존재 및 크기, FFmpeg 도구를 점검한다. 영상 디코딩이나 학습은 수행하지 않는다.
 - 본 실행은 영상 품질 검사, 유효 주석 125행 간격의 anchor 생성, ResNet-18 특징 추출, PCA, GRU 학습과 평가를 순서대로 실행한다. 별도의 subset 생성이나 combine 명령이 필요 없다.
 - `--workers`는 전처리 프로세스 수다. GPU 하나에서는 1로 시작한다. `--batch-size`는 ResNet 특징 추출과 GRU 학습·평가에 적용한다. 기본값은 32이며 GPU 메모리가 부족하면 16으로 낮춘다. 배치 크기가 바뀌면 학습 결과도 달라질 수 있다.
-- 동일 명령으로 재시작하면 완료된 영상의 특징 캐시를 재사용한다. GRU는 처음부터 학습한다. 입력 또는 전처리를 변경했다면 `--rebuild`로 전체 모드의 캐시를 갱신한다.
+- 동일 명령으로 재시작하면 완료된 영상의 특징 캐시를 재사용한다. GRU는 `--resume`을 붙이면 각 조건과 시드의 마지막 완료 epoch에서 이어 학습한다. 체크포인트가 없으면 새로 시작한다. 입력 또는 전처리를 변경했다면 `--rebuild`로 전체 모드의 캐시를 갱신한다.
 - 전체 모드의 자체 영상 단위 분할은 학습 87개(000~048, 054~091), 검증 5개(049~053), 테스트 10개(092~101)다. [데이터 설명](https://decide.ugent.be/datasets/big-broiler/)의 수동 추적 CV 및 holdout 구분을 참고했다. 공식 TAS의 track 단위 분할과 다르다. 검증과 테스트는 Setup 2로 한정되며 일령별 LOVO 결과와 직접 비교할 수 없다.
-- 각 anchor에서 3배 확장한 RGB 5프레임을 사용한다. 동결 ResNet-18, 학습 데이터로만 맞춘 PCA 128차원 및 표준화, GRU 64차원, 행동 7개 분류를 적용한다. 시간 순서 유지와 섞기를 동일한 세 가지 초기값으로 각각 10 epoch 학습한다. 테스트 점수로 모델을 선택하지 않는다.
-- 결과는 `analysis/all102/` 아래에 저장한다. `splits.csv`는 영상 목록, `metrics.csv`는 조건·시드별 점수, `summary.csv`는 각 분할에서 anchor를 합산해 평가한 뒤 시드별 점수를 평균한 표, `predictions.parquet`는 개별 예측이다. 주 지표는 `macro_f1_6class`다.
+- 각 anchor에서 3배 확장한 RGB 5프레임을 사용한다. 동결 ResNet-18, 학습 데이터로만 맞춘 PCA 128차원 및 표준화, GRU 64차원, 행동 7개 분류를 적용한다. 시간 순서 유지와 섞기를 동일한 세 가지 초기값으로 각각 최대 50 epoch 학습한다. 테스트 점수로 모델을 선택하지 않는다.
+- 위 명령은 cu128 PyTorch와 FFmpeg가 준비된 uv 환경 기준이다. 일반 가상환경에서는 `uv run --no-sync python`을 `python`으로 바꾼다. `--require-cuda`는 CUDA가 없으면 전처리 전에 중단한다.
+- 검증용 영상 5개의 anchor를 모아 6개 핵심 행동의 Macro-F1을 계산한다. 최고 점수를 7 epoch 연속 경신하지 못하면 중단한다. 동점은 먼저 학습한 모델을 유지한다. 각 조건에서 선택한 가중치를 복원한 뒤 테스트한다.
+- 재개할 때 데이터와 배치 크기, 최대 epoch, patience를 유지한다. `--resume` 없이 실행하면 동일 폴더에 새 학습 기록을 쓴다. 기존 결과를 보존하려면 먼저 해당 폴더를 백업한다. 전처리 재생성 옵션 `--rebuild`와 재개 옵션은 동시에 사용할 수 없다.
+- `analysis/all102/early_stop/ordered_20261228/` 등 조건·시드별 폴더에는 `history.csv`와 `curves.svg`(훈련·검증 가중 교차 엔트로피, 검증 Macro-F1), `best.pt`(선택된 GRU와 분류기), `last.pt`(재개용)가 저장된다. 공통 PCA와 표준화 파라미터는 상위 폴더의 `preprocessing.npz`에 저장한다.
+- 기존 10 epoch 최종 모델과 비교할 때는 위 명령의 `--epochs 50 --patience 7 --resume`을 `--fixed-10`으로 대체한다. 이 모드는 체크포인트와 학습 곡선 없이 기존 학습 방식을 유지한다.
+- 영상 목록은 `analysis/all102/splits.csv`에 저장한다. 결과 폴더는 기본 `analysis/all102/early_stop/`, 비교 모드 `analysis/all102/fixed10/`이다. `metrics.csv`는 조건·시드별 점수, `summary.csv`는 각 분할에서 anchor를 합산해 평가한 뒤 시드별 점수를 평균한 표, `predictions.parquet`는 개별 예측이다. 주 지표는 `macro_f1_6class`다.
 
 기존 12개 영상의 GRU 실험은 아래 재현 명령에서 `combine_rq2_visual.py`까지 실행한 다음
 `python scripts/eval_resnet_gru.py`로 실행한다. [12개 영상 결과](analysis/resnet_gru_report.md)는 전체 모드와 별개다.
